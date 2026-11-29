@@ -1,0 +1,26 @@
+version: "3.9"
+
+services:
+  api:
+    build: .
+    container_name: chatgpt-auto-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./tokens.json:/app/tokens.json
+      - ./9router.json:/app/9router.json
+      - ./proxies.txt:/app/proxies.txt:ro
+      - ./output:/app/output
+      - ./data:/app/data
+    # Browser butuh ini biar tidak crash di container
+    shm_size: "2gb"
+    security_opt:
+      - seccomp:unconfined
+    # Optional: limit resources
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 4G
