@@ -103,6 +103,10 @@ class DeleteResponse(BaseModel):
     message: str
 
 
+class ProxyRequest(BaseModel):
+    proxy: str = Field(..., min_length=1)
+
+
 class StatsResponse(BaseModel):
     total_tokens: int
     valid_tokens: int

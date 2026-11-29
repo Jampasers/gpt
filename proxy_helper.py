@@ -86,6 +86,35 @@ def load_proxies(path: str = None) -> list[str]:
     return proxies
 
 
+def add_proxy(proxy: str, path: str = None) -> bool:
+    path = path or PROXY_FILE
+    with open(path, "a+", encoding="utf-8") as f:
+        f.seek(0)
+        if proxy in {line.rstrip("\r\n") for line in f}:
+            return False
+        f.seek(0, os.SEEK_END)
+        if f.tell():
+            f.seek(f.tell() - 1)
+            if f.read(1) != "\n":
+                f.write("\n")
+        f.write(proxy + "\n")
+    return True
+
+
+def delete_proxy(proxy: str, path: str = None) -> bool:
+    path = path or PROXY_FILE
+    if not os.path.exists(path):
+        return False
+    with open(path, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+    updated = [line for line in lines if line.rstrip("\r\n") != proxy]
+    if len(updated) == len(lines):
+        return False
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(updated)
+    return True
+
+
 def pick_random_proxy(path: str = None) -> str | None:
     proxies = load_proxies(path)
     if not proxies:

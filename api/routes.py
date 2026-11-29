@@ -19,11 +19,13 @@ from api.models import (
     JobSubmitOAuth,
     JobSubmitRefresh,
     JobSubmitResponse,
+    ProxyRequest,
     StatsResponse,
 )
 from api.security import require_api_key
 from config import config
 from protocol_checker import check_offer_protocol
+from proxy_helper import add_proxy, delete_proxy
 from token_refresher import refresh_token_via_browser
 from token_store import (
     delete_token,
@@ -252,6 +254,27 @@ def check_offer_one(email: str):
         "email": email,
         **result,
     }
+
+
+# ============================================================
+# PROXIES
+# ============================================================
+@router.post("/proxies", response_model=DeleteResponse)
+def create_proxy(body: ProxyRequest):
+    ok = add_proxy(body.proxy)
+    return DeleteResponse(
+        ok=ok,
+        message="Proxy added" if ok else "Proxy already exists",
+    )
+
+
+@router.delete("/proxies", response_model=DeleteResponse)
+def remove_proxy(body: ProxyRequest):
+    ok = delete_proxy(body.proxy)
+    return DeleteResponse(
+        ok=ok,
+        message="Proxy deleted" if ok else "Proxy not found",
+    )
 
 
 # ============================================================
