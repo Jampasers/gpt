@@ -97,6 +97,14 @@ class Config:
     OTPINSTAN_PHONE_TIMEOUT = _get_int("OTPINSTAN_PHONE_TIMEOUT", 300)
     OTPINSTAN_REUSE_COUNT   = _get_int("OTPINSTAN_REUSE_COUNT", 1)   # ← NEW
     OTPINSTAN_CANCEL_AT_END = _get_bool("OTPINSTAN_CANCEL_AT_END", False)
+
+    # ============================================================
+    # FASTAPI
+    # ============================================================
+    API_KEY                  = os.getenv("API_KEY", "")
+    API_HOST                 = os.getenv("API_HOST", "0.0.0.0")
+    API_PORT                 = _get_int("API_PORT", 8000)
+    API_MAX_CONCURRENT_JOBS  = _get_int("API_MAX_CONCURRENT_JOBS", 1)
     # False = order tetap open setelah run selesai (default)
     # True  = cancel otomatis di akhir run (uang balik)
 
