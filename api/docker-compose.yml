@@ -1,0 +1,31 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      API_KEY_PEPPER: ${API_KEY_PEPPER:?Set API_KEY_PEPPER in the runtime environment}
+      API_CORS_ORIGINS: ${API_CORS_ORIGINS:-}
+      API_IP_ALLOWLIST: ${API_IP_ALLOWLIST:-}
+      API_RATE_LIMIT: ${API_RATE_LIMIT:-60}
+      API_IP_RATE_LIMIT: ${API_IP_RATE_LIMIT:-120}
+      API_RATE_WINDOW_SECONDS: ${API_RATE_WINDOW_SECONDS:-60}
+      API_MAX_REQUEST_BYTES: ${API_MAX_REQUEST_BYTES:-1048576}
+      API_QUEUE_SIZE: ${API_QUEUE_SIZE:-32}
+      API_WORKER_COUNT: ${API_WORKER_COUNT:-1}
+      API_AUDIT_MAX_ROWS: ${API_AUDIT_MAX_ROWS:-10000}
+    volumes:
+      - api-data:/srv/api/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  api-data:
