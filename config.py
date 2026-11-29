@@ -70,10 +70,12 @@ class Config:
     TASK_TIMEOUT = _get_int("TASK_TIMEOUT", 600)
 
     # PROXY
-    PROXY_FILE   = os.getenv("PROXY_FILE", "proxies.txt")
-    PROXY        = os.getenv("PROXY", "")
-    PROXY_RETRY  = _get_int("PROXY_RETRY", 3)
-    PROXY_DISABLE = _get_bool("PROXY_DISABLE", False)
+    PROXY_FILE             = os.getenv("PROXY_FILE", "proxies.txt")
+    PROXY                  = os.getenv("PROXY", "")
+    PROXY_RETRY            = _get_int("PROXY_RETRY", 3)
+    PROXY_DISABLE          = _get_bool("PROXY_DISABLE", False)
+    PROXY_MAX_LATENCY_MS   = _get_int("PROXY_MAX_LATENCY_MS", 500)
+    PROXY_VALIDATE_TIMEOUT = _get_int("PROXY_VALIDATE_TIMEOUT", 8)
 
     # CREATE RETRY
     CREATE_MAX_ATTEMPTS = _get_int("CREATE_MAX_ATTEMPTS", 3)
@@ -95,18 +97,14 @@ class Config:
     OTPINSTAN_MAX_PRICE     = _get_int("OTPINSTAN_MAX_PRICE", 0)
     OTPINSTAN_POLL_INTERVAL = _get_int("OTPINSTAN_POLL_INTERVAL", 5)
     OTPINSTAN_PHONE_TIMEOUT = _get_int("OTPINSTAN_PHONE_TIMEOUT", 300)
-    OTPINSTAN_REUSE_COUNT   = _get_int("OTPINSTAN_REUSE_COUNT", 1)   # ← NEW
+    OTPINSTAN_REUSE_COUNT   = _get_int("OTPINSTAN_REUSE_COUNT", 1)
     OTPINSTAN_CANCEL_AT_END = _get_bool("OTPINSTAN_CANCEL_AT_END", False)
 
-    # ============================================================
     # FASTAPI
-    # ============================================================
-    API_KEY                  = os.getenv("API_KEY", "")
-    API_HOST                 = os.getenv("API_HOST", "0.0.0.0")
-    API_PORT                 = _get_int("API_PORT", 8000)
-    API_MAX_CONCURRENT_JOBS  = _get_int("API_MAX_CONCURRENT_JOBS", 1)
-    # False = order tetap open setelah run selesai (default)
-    # True  = cancel otomatis di akhir run (uang balik)
+    API_KEY                 = os.getenv("API_KEY", "")
+    API_HOST                = os.getenv("API_HOST", "0.0.0.0")
+    API_PORT                = _get_int("API_PORT", 8000)
+    API_MAX_CONCURRENT_JOBS = _get_int("API_MAX_CONCURRENT_JOBS", 1)
 
     @classmethod
     def smsbower_enabled(cls) -> bool:
@@ -140,12 +138,14 @@ class Config:
         )
         otp_mode = (
             f"OTP Instan (service_id={cls.OTPINSTAN_SERVICE_ID}, "
-            f"server={cls.OTPINSTAN_SERVER}, cancel_at_end={cls.OTPINSTAN_CANCEL_AT_END})"
+            f"server={cls.OTPINSTAN_SERVER}, "
+            f"reuse={cls.OTPINSTAN_REUSE_COUNT}, "
+            f"cancel_at_end={cls.OTPINSTAN_CANCEL_AT_END})"
             if cls.otpinstan_enabled()
             else "Dummy phone number"
         )
         proxy_mode = (
-            f"file={cls.PROXY_FILE} (random per akun)"
+            f"file={cls.PROXY_FILE} (random per akun, max_latency={cls.PROXY_MAX_LATENCY_MS}ms)"
             if cls.proxy_enabled()
             else "(disabled)"
         )
@@ -164,6 +164,9 @@ class Config:
             f"Phone verify : {otp_mode}\n"
             f"Browser      : {cls.BROWSER_CHANNEL} (headless={cls.HEADLESS})\n"
             f"Proxy        : {proxy_mode}\n"
+            f"API          : {cls.API_HOST}:{cls.API_PORT} "
+            f"(api_key={'SET' if cls.API_KEY else 'DISABLED'}, "
+            f"max_jobs={cls.API_MAX_CONCURRENT_JOBS})\n"
             f"Signup URL   : {cls.SIGNUP_URL}"
         )
 

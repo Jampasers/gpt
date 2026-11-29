@@ -71,6 +71,7 @@ from proxy_helper import (
     playwright_proxy,
     requests_proxy,
     mask_proxy,
+    is_proxy_enabled,     # ← UBAH
 )
 
 
@@ -91,7 +92,7 @@ async def ts_print(tag: str, msg: str):
 # PROXY HELPER
 # ============================================================
 def _pick_proxy_for_account() -> str | None:
-    if not config.proxy_enabled():
+    if not is_proxy_enabled():
         return None
     return pick_random_proxy(config.PROXY_FILE) or (config.PROXY or None)
 

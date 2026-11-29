@@ -1,6 +1,4 @@
 """api/routes.py — semua endpoint."""
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.jobs import job_manager
@@ -19,17 +17,17 @@ from api.models import (
     JobSubmitOAuth,
     JobSubmitRefresh,
     JobSubmitResponse,
-    ProxyRequest,
+    ProxyValidateRequest,
+    ProxyValidateResponse,
+    ProxyValidationInfo,
     StatsResponse,
 )
 from api.security import require_api_key
 from config import config
 from protocol_checker import check_offer_protocol
-from proxy_helper import add_proxy, delete_proxy
-from token_refresher import refresh_token_via_browser
+from proxy_helper import mask_proxy, validate_proxy
 from token_store import (
     delete_token,
-    filter_tokens,
     find_token,
     is_expired,
     load_tokens,
@@ -64,18 +62,44 @@ def _account_summary(t: dict) -> AccountSummary:
     )
 
 
+def _validate_proxy_or_reject(proxy: str | None) -> ProxyValidationInfo | None:
+    """Kalau proxy None → None. Kalau ada → validasi; gagal/latency > max → HTTPException 400."""
+    if not proxy:
+        return None
+
+    info = validate_proxy(
+        proxy,
+        timeout=config.PROXY_VALIDATE_TIMEOUT,
+        max_latency_ms=config.PROXY_MAX_LATENCY_MS,
+    )
+
+    if not info["ok"]:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "proxy_invalid",
+                "reason": info["reason"],
+                "message": info["error"],
+                "proxy_masked": mask_proxy(proxy),
+                "latency_ms": info.get("latency_ms"),
+                "max_latency_ms": config.PROXY_MAX_LATENCY_MS,
+            },
+        )
+
+    return ProxyValidationInfo(
+        latency_ms=info["latency_ms"],
+        exit_ip=info["exit_ip"],
+    )
+
+
 # ============================================================
 # HEALTH & STATS
 # ============================================================
 @router.get("/health", response_model=HealthResponse)
 def health():
     c = job_manager.counts()
-    return HealthResponse(
-        status="ok",
-        version="1.0.0",
-        jobs_active=c["active"],
-        jobs_queued=c["queued"],
-    )
+    return HealthResponse(status="ok", version="1.0.0",
+                          jobs_active=c["active"], jobs_queued=c["queued"])
 
 
 @router.get("/stats", response_model=StatsResponse)
@@ -83,67 +107,84 @@ def stats():
     st = token_stats()
     c = job_manager.counts()
     return StatsResponse(
-        total_tokens=st["total"],
-        valid_tokens=st["valid"],
+        total_tokens=st["total"], valid_tokens=st["valid"],
         expired_tokens=st["expired"],
-        active_jobs=c["active"],
-        queued_jobs=c["queued"],
+        active_jobs=c["active"], queued_jobs=c["queued"],
+    )
+
+
+# ============================================================
+# PROXY VALIDATE
+# ============================================================
+@router.post("/proxy/validate", response_model=ProxyValidateResponse)
+def validate_proxy_endpoint(body: ProxyValidateRequest):
+    """Test proxy standalone (tanpa submit job)."""
+    info = validate_proxy(
+        body.proxy,
+        timeout=config.PROXY_VALIDATE_TIMEOUT,
+        max_latency_ms=config.PROXY_MAX_LATENCY_MS,
+    )
+    return ProxyValidateResponse(
+        ok=info["ok"],
+        proxy_masked=mask_proxy(body.proxy),
+        latency_ms=info.get("latency_ms"),
+        exit_ip=info.get("exit_ip"),
+        reason=info["reason"],
+        error=info.get("error"),
+        max_latency_ms=config.PROXY_MAX_LATENCY_MS,
     )
 
 
 # ============================================================
 # JOBS
 # ============================================================
-def _submit(type_: str, params: dict) -> JobSubmitResponse:
+def _submit(type_: str, params: dict, proxy: str | None) -> JobSubmitResponse:
+    # Validasi proxy — raise HTTP 400 kalau gagal / ping tinggi
+    proxy_info = _validate_proxy_or_reject(proxy)
+
+    params = dict(params)
+    params["proxy"] = proxy
+
     job = job_manager.submit(type_, params)
     return JobSubmitResponse(
-        job_id=job.id,
-        type=job.type,
-        status=job.status,
-        created_at=job.created_at,
+        job_id=job.id, type=job.type, status=job.status,
+        created_at=job.created_at, proxy_info=proxy_info,
     )
 
 
 @router.post("/jobs/create", response_model=JobSubmitResponse)
 def submit_create(body: JobSubmitCreate):
-    """Submit job create accounts."""
-    return _submit("create", {"account_count": body.account_count})
+    return _submit("create", {"account_count": body.account_count}, proxy=body.proxy)
 
 
 @router.post("/jobs/oauth", response_model=JobSubmitResponse)
 def submit_oauth(body: JobSubmitOAuth):
-    """Submit job OAuth (with phone)."""
-    return _submit("oauth", {"filter": body.filter})
+    return _submit("oauth", {"filter": body.filter}, proxy=body.proxy)
 
 
 @router.post("/jobs/oauth-direct", response_model=JobSubmitResponse)
 def submit_oauth_direct(body: JobSubmitOAuth):
-    """Submit job OAuth (tanpa phone)."""
-    return _submit("oauth-direct", {"filter": body.filter})
+    return _submit("oauth-direct", {"filter": body.filter}, proxy=body.proxy)
 
 
 @router.post("/jobs/refresh", response_model=JobSubmitResponse)
 def submit_refresh(body: JobSubmitRefresh):
-    """Submit job refresh expired tokens."""
-    return _submit("refresh", {"filter": body.filter})
+    return _submit("refresh", {"filter": body.filter}, proxy=body.proxy)
 
 
 @router.post("/jobs/check-offers", response_model=JobSubmitResponse)
 def submit_check_offers(body: JobSubmitCheck):
-    """Submit job cek offer via protokol."""
-    return _submit("check-offers", {
-        "filter": body.filter,
-        "include_expired": body.include_expired,
-    })
+    return _submit(
+        "check-offers",
+        {"filter": body.filter, "include_expired": body.include_expired},
+        proxy=body.proxy,
+    )
 
 
 @router.get("/jobs", response_model=JobListResponse)
 def list_jobs(limit: int = Query(50, ge=1, le=500)):
     jobs = job_manager.list()[:limit]
-    return JobListResponse(
-        total=len(jobs),
-        jobs=[JobInfo(**j.to_dict()) for j in jobs],
-    )
+    return JobListResponse(total=len(jobs), jobs=[JobInfo(**j.to_dict()) for j in jobs])
 
 
 @router.get("/jobs/{job_id}", response_model=JobInfo)
@@ -181,7 +222,6 @@ def list_accounts(
     filter: str = Query("", description="Substring filter email"),
     include_expired: bool = Query(True),
 ):
-    """List semua akun di tokens.json."""
     tokens = load_tokens()
     filt = filter.lower()
     result = []
@@ -197,7 +237,6 @@ def list_accounts(
 
 @router.get("/accounts/{email}", response_model=AccountDetail)
 def get_account(email: str):
-    """Detail 1 akun (token di-preview, bukan full)."""
     t = find_token(email)
     if not t:
         raise HTTPException(404, f"Account {email} not found")
@@ -218,63 +257,37 @@ def get_account(email: str):
 
 @router.delete("/accounts/{email}", response_model=DeleteResponse)
 def delete_account(email: str):
-    """Hapus akun dari tokens.json."""
     ok = delete_token(email)
-    return DeleteResponse(
-        ok=ok,
-        message=f"Deleted {email}" if ok else f"Not found: {email}",
-    )
+    return DeleteResponse(ok=ok,
+                          message=f"Deleted {email}" if ok else f"Not found: {email}")
 
 
 @router.post("/accounts/{email}/refresh", response_model=JobSubmitResponse)
 def refresh_one_account(email: str):
-    """Refresh 1 akun — dijalankan sebagai job karena butuh browser."""
     t = find_token(email)
     if not t:
         raise HTTPException(404, f"Account {email} not found")
-    # Reuse job type refresh dengan filter exact
-    # (bisa lebih efisien pakai job type sendiri, tapi MVP cukup)
-    return _submit("refresh", {"filter": email})
+    return _submit("refresh", {"filter": email}, proxy=None)
 
 
 @router.post("/accounts/{email}/check-offer")
-def check_offer_one(email: str):
-    """Cek offer 1 akun — sync (tidak perlu browser)."""
+def check_offer_one(email: str, proxy: str | None = Query(None)):
     t = find_token(email)
     if not t:
         raise HTTPException(404, f"Account {email} not found")
     at = t.get("access_token", "")
     if not at:
         raise HTTPException(400, f"Account {email} has no access_token")
+
+    # Validasi proxy kalau dikirim (raise 400 kalau gagal)
+    if proxy:
+        _validate_proxy_or_reject(proxy)
+
     try:
-        result = check_offer_protocol(at)
+        result = check_offer_protocol(at, proxy=proxy)
     except Exception as e:
         raise HTTPException(500, f"Check error: {e}")
-    return {
-        "email": email,
-        **result,
-    }
-
-
-# ============================================================
-# PROXIES
-# ============================================================
-@router.post("/proxies", response_model=DeleteResponse)
-def create_proxy(body: ProxyRequest):
-    ok = add_proxy(body.proxy)
-    return DeleteResponse(
-        ok=ok,
-        message="Proxy added" if ok else "Proxy already exists",
-    )
-
-
-@router.delete("/proxies", response_model=DeleteResponse)
-def remove_proxy(body: ProxyRequest):
-    ok = delete_proxy(body.proxy)
-    return DeleteResponse(
-        ok=ok,
-        message="Proxy deleted" if ok else "Proxy not found",
-    )
+    return {"email": email, **result}
 
 
 # ============================================================
@@ -282,7 +295,6 @@ def remove_proxy(body: ProxyRequest):
 # ============================================================
 @router.post("/export", response_model=ExportResponse)
 def export_router():
-    """Sync token ke 9router.json (instant, tidak perlu job)."""
     result = sync_all_exports()
     return ExportResponse(
         tokens_total=result["tokens_total"],

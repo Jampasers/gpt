@@ -5,28 +5,41 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 
-# ============================================================
-# JOBS
-# ============================================================
 JobType = Literal["create", "oauth", "oauth-direct", "refresh", "check-offers"]
 JobStatus = Literal["queued", "running", "success", "failed", "cancelled"]
 
 
-class JobSubmitCreate(BaseModel):
+class _ProxyMixin(BaseModel):
+    proxy: Optional[str] = Field(
+        None,
+        description=(
+            "Proxy URL (format: ip:port:user:pass atau http://user:pass@ip:port). "
+            "Akan divalidasi dulu: harus connect & latency ≤ PROXY_MAX_LATENCY_MS. "
+            "Kalau tidak valid → job tidak dibuat, langsung error 400."
+        ),
+    )
+
+
+class JobSubmitCreate(_ProxyMixin):
     account_count: int = Field(1, ge=1, le=100)
 
 
-class JobSubmitOAuth(BaseModel):
+class JobSubmitOAuth(_ProxyMixin):
     filter: str = Field("", description="Filter email substring")
 
 
-class JobSubmitRefresh(BaseModel):
+class JobSubmitRefresh(_ProxyMixin):
     filter: str = Field("", description="Filter email substring")
 
 
-class JobSubmitCheck(BaseModel):
+class JobSubmitCheck(_ProxyMixin):
     filter: str = Field("", description="Filter email substring")
     include_expired: bool = False
+
+
+class ProxyValidationInfo(BaseModel):
+    latency_ms: Optional[int] = None
+    exit_ip: Optional[str] = None
 
 
 class JobSubmitResponse(BaseModel):
@@ -34,6 +47,7 @@ class JobSubmitResponse(BaseModel):
     type: JobType
     status: JobStatus
     created_at: datetime
+    proxy_info: Optional[ProxyValidationInfo] = None
 
 
 class JobProgress(BaseModel):
@@ -64,9 +78,20 @@ class JobLogsResponse(BaseModel):
     lines: list[str]
 
 
-# ============================================================
-# ACCOUNTS
-# ============================================================
+class ProxyValidateRequest(BaseModel):
+    proxy: str = Field(..., description="Proxy URL yang mau ditest")
+
+
+class ProxyValidateResponse(BaseModel):
+    ok: bool
+    proxy_masked: str
+    latency_ms: Optional[int] = None
+    exit_ip: Optional[str] = None
+    reason: str
+    error: Optional[str] = None
+    max_latency_ms: int
+
+
 class AccountSummary(BaseModel):
     email: str
     expires: Optional[str] = None
@@ -101,10 +126,6 @@ class AccountListResponse(BaseModel):
 class DeleteResponse(BaseModel):
     ok: bool
     message: str
-
-
-class ProxyRequest(BaseModel):
-    proxy: str = Field(..., min_length=1)
 
 
 class StatsResponse(BaseModel):

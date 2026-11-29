@@ -5,7 +5,12 @@ import os
 from playwright.async_api import async_playwright
 
 from config import config
-from proxy_helper import pick_random_proxy, playwright_proxy, mask_proxy
+from proxy_helper import (
+    pick_random_proxy,
+    playwright_proxy,
+    mask_proxy,
+    is_proxy_enabled,
+)
 from token_store import find_token, upsert_token
 
 
@@ -24,7 +29,7 @@ async def refresh_token_via_browser(email: str, browser=None,
 
     print(f"[REFRESH] Token {email} expired, refresh via browser...")
 
-    if proxy_url is None and config.proxy_enabled():
+    if proxy_url is None and is_proxy_enabled():
         proxy_url = pick_random_proxy(config.PROXY_FILE) or (config.PROXY or None)
     proxy_settings = playwright_proxy(proxy_url)
     if proxy_settings:
