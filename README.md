@@ -1,414 +1,270 @@
 # ChatGPT Auto API
 
-REST API untuk menjalankan dan memantau job ChatGPT Auto, mengelola akun/token, memeriksa offer, dan mengelola daftar proxy.
+REST API untuk menjalankan dan memantau job ChatGPT Auto, mengelola akun/token, memeriksa offer, dan mengelola proxy.
 
-## Daftar isi
+**Base URL default:** `http://localhost:8000/api/v1`
 
-- [Kebutuhan](#kebutuhan)
-- [Instalasi dan menjalankan](#instalasi-dan-menjalankan)
+---
+
+## Daftar Isi
+
+- [Ringkasan](#ringkasan)
+- [Instalasi & Menjalankan](#instalasi--menjalankan)
 - [Konfigurasi](#konfigurasi)
-- [Dokumentasi interaktif](#dokumentasi-interaktif)
 - [Autentikasi](#autentikasi)
-- [Format respons dan error](#format-respons-dan-error)
-- [Contoh kode client](#contoh-kode-client)
-- [Endpoint](#endpoint)
-  - [Health dan statistik](#health-dan-statistik)
+- [Konsep Global](#konsep-global)
+  - [Format Respons](#format-respons)
+  - [Format Error](#format-error)
+  - [Job Lifecycle](#job-lifecycle)
+  - [Proxy per Job](#proxy-per-job)
+  - [Result per Job Type](#result-per-job-type)
+- [Referensi Endpoint](#referensi-endpoint)
+  - [Health & Statistik](#health--statistik)
   - [Jobs](#jobs)
   - [Akun](#akun)
   - [Proxy](#proxy)
   - [Export](#export)
-- [Status dan tipe job](#status-dan-tipe-job)
-- [Penyimpanan dan catatan operasional](#penyimpanan-dan-catatan-operasional)
+- [Contoh Client](#contoh-client)
+- [Catatan Operasional](#catatan-operasional)
 
-## Kebutuhan
+---
 
-- Python sesuai kompatibilitas dependency proyek.
-- Dependency pada `requirements.txt`.
-- Konfigurasi aplikasi yang dibutuhkan oleh mode operasi yang akan dijalankan, misalnya sumber email/IMAP atau penyedia OTP.
+## Ringkasan
 
-## Instalasi dan menjalankan
+- Semua endpoint di bawah prefix `/api/v1`.
+- Job berjalan di background. Endpoint submit langsung return `job_id`.
+- Time format: **ISO 8601 UTC** (`2026-01-01T12:00:00Z`).
+- Token rahasia di endpoint akun tampil sebagai **preview** (30 char pertama).
+- **Pengecualian:** `result.router_entries` di job result berisi token **lengkap** (dibutuhkan untuk import ke 9router).
+- Data job in-memory; hilang saat restart.
 
-Buat virtual environment, aktifkan, lalu install dependency:
+---
+
+## Instalasi & Menjalankan
 
 ```bash
 python -m venv .venv
-```
+source .venv/bin/activate          # Linux/macOS
+# .venv\Scripts\Activate.ps1       # Windows PowerShell
 
-Windows PowerShell:
-
-```powershell
-.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+cp .env.example .env
+uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-Linux/macOS:
+Dokumentasi interaktif: `/docs`, `/redoc`, `/openapi.json`.
 
-```bash
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-Salin `.env.example` jika tersedia, atur nilainya, lalu jalankan API:
-
-```bash
-uvicorn main:app --host 0.0.0.0 --port 8000
-```
-
-Saat pengembangan, reload dapat diaktifkan dengan `--reload`. Secara default API tersedia di `http://localhost:8000`. Semua endpoint versi 1 berada di bawah `/api/v1`.
+---
 
 ## Konfigurasi
 
-Konfigurasi dibaca dari environment dan file `.env`. Atur sekurangnya konfigurasi yang dibutuhkan oleh mode yang dipakai. Nama berikut dibaca aplikasi:
-
 | Variabel | Default | Keterangan |
-| --- | --- | --- |
-| `API_KEY` | kosong | Jika diisi, semua route `/api/v1` membutuhkan header `X-API-Key`. Jika kosong, autentikasi API key dinonaktifkan. |
-| `API_HOST` | `0.0.0.0` | Nilai host konfigurasi aplikasi. Perintah Uvicorn juga dapat menentukan host secara langsung. |
-| `API_PORT` | `8000` | Nilai port konfigurasi aplikasi. Perintah Uvicorn juga dapat menentukan port secara langsung. |
-| `API_MAX_CONCURRENT_JOBS` | `1` | Jumlah job yang boleh berjalan bersamaan. Job dapat menjalankan browser; naikkan dengan mempertimbangkan RAM dan kapasitas mesin. |
-| `PROXY_FILE` | `proxies.txt` | Nama/path file proxy yang dipakai konfigurasi proxy aplikasi. |
-| `PROXY` | kosong | Nilai proxy tunggal yang dibaca konfigurasi aplikasi. |
-| `PROXY_DISABLE` | `false` | Menonaktifkan penggunaan proxy jika bernilai `1`, `true`, `yes`, atau `y`. |
-| `PROXY_RETRY` | `3` | Jumlah retry proxy yang dikonfigurasi aplikasi. |
-| `IMAP_USER`, `IMAP_PASSWORD` | kosong | Kredensial IMAP ketika mode email memakai IMAP. |
-| `IMAP_SERVER`, `IMAP_PORT` | `imap.gmail.com`, `993` | Server dan port IMAP. |
+|---|---|---|
+| `API_KEY` | kosong | Kalau diisi, semua route `/api/v1` wajib `X-API-Key`. Kosong = auth off. |
+| `API_HOST` | `0.0.0.0` | Host aplikasi. |
+| `API_PORT` | `8000` | Port aplikasi. |
+| `API_MAX_CONCURRENT_JOBS` | `1` | Jumlah job boleh paralel. |
+| `PROXY_FILE` | `proxies.txt` | Path file daftar proxy. |
+| `PROXY` | kosong | Single proxy fallback. |
+| `PROXY_DISABLE` | `false` | `true` = semua direct. |
+| `PROXY_MAX_LATENCY_MS` | `500` | Batas latency proxy per job. |
+| `PROXY_VALIDATE_TIMEOUT` | `8` | Timeout validasi proxy (detik). |
+| `IMAP_USER`, `IMAP_PASSWORD` | kosong | Kredensial IMAP. |
+| `IMAP_SERVER`, `IMAP_PORT` | `imap.gmail.com`, `993` | Server & port IMAP. |
 | `EMAIL_DOMAIN` | `dankastur.com` | Domain email default. |
-| `SMSBOWER_API_KEY` | kosong | Mengaktifkan sumber email/OTP SMSBower jika dikonfigurasi. |
-| `OTPINSTAN_API_KEY` | kosong | API key penyedia OTP Instan. |
-| `OTPINSTAN_SERVICE_ID` | `0` | Service ID OTP Instan; harus lebih dari nol untuk mengaktifkannya. |
+| `SMSBOWER_API_KEY` | kosong | Aktifkan SMSBower. |
+| `OTPINSTAN_API_KEY` | kosong | API key OTP Instan. |
+| `OTPINSTAN_SERVICE_ID` | `0` | Service ID OTP Instan. |
+| `OTPINSTAN_REUSE_COUNT` | `1` | Akun per 1 nomor OTP. |
 
-Nilai konfigurasi lain untuk timing, browser, OTP, router, dan retry tersedia di `config.py`. Jangan menyimpan kredensial atau API key di Git.
-
-## Dokumentasi interaktif
-
-Dengan server berjalan, buka:
-
-- Swagger UI: `http://localhost:8000/docs`
-- ReDoc: `http://localhost:8000/redoc`
-- OpenAPI JSON: `http://localhost:8000/openapi.json`
+---
 
 ## Autentikasi
 
-Jika `API_KEY` tidak kosong, kirim key pada setiap request ke `/api/v1` melalui header:
+Kalau `API_KEY` tidak kosong:
 
 ```http
-X-API-Key: nilai-api-key
+X-API-Key: <nilai-api-key>
 ```
 
-Contoh:
+**401:**
 
-```bash
-curl http://localhost:8000/api/v1/health \
-  -H "X-API-Key: nilai-api-key"
+```json
+{ "detail": "Invalid or missing X-API-Key" }
 ```
 
-Jangan mengirim API key melalui URL atau menyimpannya di frontend publik. Route root `/` bukan bagian dari router API yang dilindungi key.
+---
 
-## Format respons dan error
+## Konsep Global
 
-Respons sukses mengikuti model masing-masing endpoint. Operasi hapus dan proxy memakai format berikut:
+### Format Respons
+
+Endpoint destruktif (delete proxy, cancel job):
+
+```json
+{ "ok": true, "message": "..." }
+```
+
+**Selalu cek `ok`** — beberapa error logis tetap return HTTP 200 tapi `ok: false`.
+
+### Format Error
+
+| HTTP | Kapan |
+|---|---|
+| `400` | Validasi input gagal (proxy invalid, akun tanpa access token) |
+| `401` | API key salah / kosong |
+| `404` | Resource tidak ditemukan |
+| `422` | Pydantic validation (body/query invalid) |
+| `500` | Runtime error |
+
+**Contoh 400 — proxy invalid:**
 
 ```json
 {
-  "ok": true,
-  "message": "Proxy added"
-}
-```
-
-- HTTP `401`: API key tidak dikirim atau nilainya salah ketika `API_KEY` aktif.
-
-  ```json
-  {
-    "detail": "Invalid or missing X-API-Key"
+  "detail": {
+    "error": "proxy_invalid",
+    "reason": "latency_too_high",
+    "message": "latency 1240ms > 500ms",
+    "proxy_masked": "http://***@1.2.3.4:8080",
+    "latency_ms": 1240,
+    "max_latency_ms": 500
   }
-  ```
+}
+```
 
-- HTTP `404`: resource seperti job atau akun tidak ditemukan.
+### Job Lifecycle
 
-  ```json
-  {
-    "detail": "Job id-job tidak ditemukan"
-  }
-  ```
+```
+queued ──▶ running ──▶ success
+                    ├──▶ failed
+                    └──▶ cancelled
+```
 
-- HTTP `422`: body atau query parameter tidak valid. Contoh `account_count` di luar rentang `1` sampai `100`:
+Job disimpan in-memory → hilang saat restart.
 
-  ```json
-  {
-    "detail": [
-      {
-        "loc": ["body", "account_count"],
-        "msg": "Input should be less than or equal to 100",
-        "type": "less_than_equal"
-      }
-    ]
-  }
-  ```
+### Proxy per Job
 
-- HTTP `400`: pemeriksaan offer langsung tidak dapat dijalankan, misalnya akun tidak memiliki access token.
-- HTTP `500`: pemeriksaan offer langsung mengalami error saat berjalan.
+Field opsional `proxy` di semua `POST /jobs/*`:
 
-Beberapa operasi hapus mengembalikan `ok: false` dengan HTTP sukses ketika item tidak ditemukan atau tidak dapat dibatalkan. Periksa field `ok`, jangan hanya status HTTP.
+- **Dikirim** → validasi connect + latency. Gagal / latency > 500ms → **HTTP 400**. Lolos → semua operasi pakai proxy tsb.
+- **Tidak dikirim** → `proxies.txt` (random per akun) → `PROXY` env → direct.
 
-## Contoh kode client
+Format: `ip:port`, `ip:port:user:pass`, `scheme://ip:port`, `scheme://user:pass@ip:port`, `scheme://ip:port:user:pass`.
 
-Semua contoh berikut menjalankan alur yang sama: mengirim job pembuatan satu akun, membaca `job_id` dari respons, lalu meminta status job. Status dapat berubah antara `queued`, `running`, dan status akhir sebelum request berikutnya.
+### Result per Job Type
 
-Base URL contoh: `http://localhost:8000/api/v1`.
+| Job type | Result shape |
+|---|---|
+| `create` / `oauth` / `oauth-direct` | `{new_count, total_tokens, router_entries[], accounts[]}` |
+| `refresh` | `{refreshed, failed, skipped}` |
+| `check-offers` | `[{email, ok, account, plus, business}]` |
 
-Payload:
+**Result untuk `oauth` (juga `create`/`oauth-direct`):**
 
 ```json
 {
-  "account_count": 1
+  "new_count": 2,
+  "total_tokens": 15,
+  "router_entries": [
+    {
+      "email": "user1@mail.com",
+      "accessToken": "eyJhbGciOi...",
+      "refreshToken": "v1.MjQ3...",
+      "idToken": "eyJhbGciOi..."
+    },
+    {
+      "email": "user2@mail.com",
+      "accessToken": "eyJhbGciOi...",
+      "refreshToken": "v1.MjQ3...",
+      "idToken": "eyJhbGciOi..."
+    }
+  ],
+  "accounts": [
+    {
+      "email": "user1@mail.com",
+      "expires": "2026-06-01T12:00:00Z",
+      "is_expired": false,
+      "plan_type": "plus",
+      "country": "US",
+      "has_access_token": true,
+      "has_refresh_token": true,
+      "has_id_token": true,
+      "user": {
+        "id": "u-123",
+        "name": "User One",
+        "email": "user1@mail.com",
+        "idp": "auth0"
+      },
+      "account": {
+        "id": "acc-123",
+        "plan_type": "plus",
+        "structure": "personal"
+      },
+      "saved_at": "2026-01-01T12:01:00Z"
+    },
+    {
+      "email": "user2@mail.com",
+      "expires": "2026-06-01T12:00:00Z",
+      "is_expired": false,
+      "plan_type": "free",
+      "country": "ID",
+      "has_access_token": true,
+      "has_refresh_token": true,
+      "has_id_token": true,
+      "user": { "id": "u-124", "name": "User Two", "email": "user2@mail.com", "idp": "auth0" },
+      "account": { "id": "acc-124", "plan_type": "free", "structure": "personal" },
+      "saved_at": "2026-01-01T12:02:00Z"
+    }
+  ]
 }
 ```
 
-Contoh respons saat job dibuat:
+**Penjelasan 2 bagian:**
 
-```json
-{
-  "job_id": "8f03a5d1b8b94042a962b1e6c094d12f",
-  "type": "create",
-  "status": "queued",
-  "created_at": "2026-01-01T12:00:00Z"
-}
-```
+1. **`router_entries`** — format siap import ke 9router:
+   - `email`, `accessToken`, `refreshToken`, `idToken`
+   - Langsung copy-paste ke 9router dashboard / POST ke API 9router.
+   - **Token LENGKAP**, bukan preview.
+2. **`accounts`** — detail akun:
+   - Metadata: `plan_type`, `country`, `expires`, `is_expired`.
+   - Status token: `has_access_token` / `has_refresh_token` / `has_id_token` (bool).
+   - Raw `user` dan `account` object dari session.
+   - `saved_at` — kapan terakhir disimpan.
 
-Contoh respons saat membaca detail job:
+Hanya akun **baru** (yang belum ada di `tokens.json` sebelum job mulai) yang masuk list. Akun yang sudah ada di-skip.
 
-```json
-{
-  "id": "8f03a5d1b8b94042a962b1e6c094d12f",
-  "type": "create",
-  "status": "success",
-  "params": {
-    "account_count": 1
-  },
-  "created_at": "2026-01-01T12:00:00Z",
-  "started_at": "2026-01-01T12:00:01Z",
-  "finished_at": "2026-01-01T12:01:00Z",
-  "progress": {
-    "lines_total": 8,
-    "last_line": "Selesai"
-  },
-  "result": {
-    "new_accounts": ["user@example.com"],
-    "new_count": 1,
-    "total_tokens": 1
-  },
-  "error": null
-}
-```
+**Kalau ada akun yang gagal** (signup / oauth error), akun tsb tidak muncul di `router_entries` maupun `accounts` — tetap gagal, tidak ada token disimpan.
 
-Jika API key aktif, isi variabel `API_KEY` di tiap contoh dengan key yang benar. Jangan gunakan key sungguhan di kode atau dokumentasi publik.
+---
 
-### Python
+## Referensi Endpoint
 
-Memerlukan package `requests`:
-
-```bash
-pip install requests
-```
-
-```python
-import os
-import requests
-
-base_url = "http://localhost:8000/api/v1"
-headers = {"X-API-Key": os.getenv("API_KEY", "")}
-
-response = requests.post(
-    f"{base_url}/jobs/create",
-    headers=headers,
-    json={"account_count": 1},
-    timeout=30,
-)
-response.raise_for_status()
-job = response.json()
-print(job)
-
-response = requests.get(
-    f"{base_url}/jobs/{job['job_id']}",
-    headers=headers,
-    timeout=30,
-)
-response.raise_for_status()
-print(response.json())
-```
-
-### Node.js
-
-Node.js 18 atau lebih baru menyediakan `fetch`:
-
-```js
-const baseUrl = "http://localhost:8000/api/v1";
-const headers = {
-  "Content-Type": "application/json",
-  "X-API-Key": process.env.API_KEY ?? "",
-};
-
-const submitResponse = await fetch(`${baseUrl}/jobs/create`, {
-  method: "POST",
-  headers,
-  body: JSON.stringify({ account_count: 1 }),
-});
-if (!submitResponse.ok) throw new Error(await submitResponse.text());
-const job = await submitResponse.json();
-console.log(job);
-
-const statusResponse = await fetch(`${baseUrl}/jobs/${job.job_id}`, { headers });
-if (!statusResponse.ok) throw new Error(await statusResponse.text());
-console.log(await statusResponse.json());
-```
-
-### TypeScript
-
-Contoh ini menggunakan `fetch` bawaan Node.js 18 atau lebih baru:
-
-```typescript
-type JobSubmitResponse = {
-  job_id: string;
-  type: "create" | "oauth" | "oauth-direct" | "refresh" | "check-offers";
-  status: "queued" | "running" | "success" | "failed" | "cancelled";
-  created_at: string;
-};
-
-const baseUrl = "http://localhost:8000/api/v1";
-const headers = {
-  "Content-Type": "application/json",
-  "X-API-Key": process.env.API_KEY ?? "",
-};
-
-const submitResponse = await fetch(`${baseUrl}/jobs/create`, {
-  method: "POST",
-  headers,
-  body: JSON.stringify({ account_count: 1 }),
-});
-if (!submitResponse.ok) throw new Error(await submitResponse.text());
-const job = (await submitResponse.json()) as JobSubmitResponse;
-console.log(job);
-
-const statusResponse = await fetch(`${baseUrl}/jobs/${job.job_id}`, { headers });
-if (!statusResponse.ok) throw new Error(await statusResponse.text());
-console.log(await statusResponse.json());
-```
-
-### Go
-
-```go
-package main
-
-import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
-	"os"
-)
-
-type JobSubmitResponse struct {
-	JobID     string `json:"job_id"`
-	Type      string `json:"type"`
-	Status    string `json:"status"`
-	CreatedAt string `json:"created_at"`
-}
-
-func main() {
-	baseURL := "http://localhost:8000/api/v1"
-	body := bytes.NewBufferString(`{"account_count":1}`)
-	request, err := http.NewRequest(http.MethodPost, baseURL+"/jobs/create", body)
-	if err != nil {
-		panic(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-API-Key", os.Getenv("API_KEY"))
-
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		panic(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		data, _ := io.ReadAll(response.Body)
-		panic(string(data))
-	}
-
-	var job JobSubmitResponse
-	if err := json.NewDecoder(response.Body).Decode(&job); err != nil {
-		panic(err)
-	}
-	fmt.Printf("%+v\n", job)
-
-	statusRequest, err := http.NewRequest(http.MethodGet, baseURL+"/jobs/"+job.JobID, nil)
-	if err != nil {
-		panic(err)
-	}
-	statusRequest.Header.Set("X-API-Key", os.Getenv("API_KEY"))
-	statusResponse, err := http.DefaultClient.Do(statusRequest)
-	if err != nil {
-		panic(err)
-	}
-	defer statusResponse.Body.Close()
-	if statusResponse.StatusCode < 200 || statusResponse.StatusCode >= 300 {
-		data, _ := io.ReadAll(statusResponse.Body)
-		panic(string(data))
-	}
-	data, err := io.ReadAll(statusResponse.Body)
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println(string(data))
-}
-```
-
-### curl
-
-Buat job:
-
-```bash
-curl -X POST http://localhost:8000/api/v1/jobs/create \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: $API_KEY" \
-  -d '{"account_count":1}'
-```
-
-Baca status job dengan mengganti `<job_id>` menggunakan nilai `job_id` dari respons:
-
-```bash
-curl http://localhost:8000/api/v1/jobs/<job_id> \
-  -H "X-API-Key: $API_KEY"
-```
-
-Jika autentikasi dinonaktifkan, header `X-API-Key` boleh dihilangkan.
-
-## Endpoint
-
-Semua endpoint berikut memakai prefix `/api/v1`. Body request bertipe JSON bila dicantumkan. Respons di bawah adalah contoh bentuk data; nilai yang dikembalikan mengikuti data dan kondisi runtime.
-
-### Health dan statistik
+### Health & Statistik
 
 #### `GET /health`
 
-Memeriksa API dan jumlah job aktif/antri. Tidak memerlukan body.
+Cek API up + jumlah job aktif.
 
-Contoh respons `200`:
+**Response `200`:**
+
+| Field | Type |
+|---|---|
+| `status` | string (`"ok"`) |
+| `version` | string |
+| `jobs_active` | int |
+| `jobs_queued` | int |
 
 ```json
-{
-  "status": "ok",
-  "version": "1.0.0",
-  "jobs_active": 0,
-  "jobs_queued": 0
-}
+{ "status": "ok", "version": "1.0.0", "jobs_active": 1, "jobs_queued": 0 }
 ```
+
+---
 
 #### `GET /stats`
 
-Ringkasan token serta job aktif dan antri. Tidak memerlukan body.
+Statistik token + job.
 
-Contoh respons `200`:
+**Response `200`:**
 
 ```json
 {
@@ -420,95 +276,136 @@ Contoh respons `200`:
 }
 ```
 
-### Jobs
+---
 
-Job berjalan di latar belakang. Endpoint submit mengembalikan `job_id`; gunakan ID tersebut untuk membaca detail, logs, atau meminta pembatalan. Job disimpan di memori proses dan hilang saat aplikasi dimulai ulang.
+### Jobs
 
 #### `POST /jobs/create`
 
-Memulai job pembuatan akun.
+Buat akun baru.
 
-Request:
+**Request body:**
 
-```json
-{
-  "account_count": 1
-}
-```
-
-`account_count` opsional, default `1`, dengan rentang `1` sampai `100`.
-
-#### `POST /jobs/oauth`
-
-Memulai job OAuth dengan verifikasi telepon. `filter` merupakan substring email untuk membatasi akun yang diproses; string kosong berarti tidak menerapkan filter.
-
-Request:
+| Field | Type | Required | Default | Range |
+|---|---|---|---|---|
+| `account_count` | int | ❌ | `1` | `1`–`100` |
+| `proxy` | string | ❌ | `null` | — |
 
 ```json
-{
-  "filter": "user@example.com"
-}
+{ "account_count": 3, "proxy": "1.2.3.4:8080:user:pass" }
 ```
 
-`filter` opsional dan default `""`.
-
-#### `POST /jobs/oauth-direct`
-
-Memulai job OAuth tanpa verifikasi telepon. Bentuk request sama dengan `/jobs/oauth`.
-
-```json
-{
-  "filter": "user@example.com"
-}
-```
-
-#### `POST /jobs/refresh`
-
-Memulai refresh token. `filter` membatasi akun berdasarkan substring email. Filter kosong berarti tidak membatasi akun.
-
-```json
-{
-  "filter": "user@example.com"
-}
-```
-
-`filter` opsional dan default `""`.
-
-#### `POST /jobs/check-offers`
-
-Memulai pemeriksaan offer secara batch.
-
-```json
-{
-  "filter": "user@example.com",
-  "include_expired": false
-}
-```
-
-Kedua field opsional. `filter` default `""`; `include_expired` default `false`.
-
-Semua endpoint submit job di atas mengembalikan HTTP `200` dengan bentuk respons berikut:
+**Response `200`:**
 
 ```json
 {
   "job_id": "8f03a5d1b8b94042a962b1e6c094d12f",
   "type": "create",
   "status": "queued",
-  "created_at": "2026-01-01T12:00:00Z"
+  "created_at": "2026-01-01T12:00:00Z",
+  "proxy_info": { "latency_ms": 342, "exit_ip": "103.28.14.55" }
 }
 ```
 
-`type` berisi tipe job yang diminta. Job bisa sudah berubah status ketika client membaca respons berikutnya.
+**Result akhir:** lihat [Result per Job Type](#result-per-job-type).
+
+---
+
+#### `POST /jobs/oauth`
+
+OAuth dengan verifikasi nomor telepon (OTP Instan).
+
+**Request body:**
+
+```json
+{ "filter": "user@example.com", "proxy": null }
+```
+
+`filter` substring email, `proxy` opsional.
+
+**Response `200`:** `type: "oauth"`.
+
+**Result akhir:** `{new_count, total_tokens, router_entries[], accounts[]}` — lihat [Result per Job Type](#result-per-job-type).
+
+---
+
+#### `POST /jobs/oauth-direct`
+
+Sama seperti `/jobs/oauth`, tanpa verifikasi nomor.
+
+**Request body:** sama.
+
+**Response `200`:** `type: "oauth-direct"`.
+
+**Result akhir:** sama.
+
+---
+
+#### `POST /jobs/refresh`
+
+Refresh accessToken/idToken via browser.
+
+**Request body:**
+
+```json
+{ "filter": "user@example.com", "proxy": null }
+```
+
+**Response `200`:** `type: "refresh"`.
+
+**Result akhir:**
+
+```json
+{ "refreshed": 3, "failed": 0, "skipped": 9 }
+```
+
+---
+
+#### `POST /jobs/check-offers`
+
+Cek offer batch via protokol murni.
+
+**Request body:**
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `filter` | string | ❌ | `""` |
+| `include_expired` | bool | ❌ | `false` |
+| `proxy` | string | ❌ | `null` |
+
+```json
+{ "filter": "user@", "include_expired": false, "proxy": null }
+```
+
+**Result akhir:** array per akun:
+
+```json
+[
+  {
+    "email": "user@example.com",
+    "ok": true,
+    "account": { "email": "user@example.com", "name": "User", "account_id": "acc-123", "plan_type": "plus", "country": "US" },
+    "plus": { "state": "eligible", "campaign": "assigned", "reason": "Eligible!" },
+    "business": { "state": "not_listed", "campaign": "not_listed", "reason": "Campaign tidak terdaftar." }
+  }
+]
+```
+
+`state` bisa: `eligible`, `redeemed`, `not_eligible`, `not_listed`, `unknown`.
+
+---
 
 #### `GET /jobs`
 
-Mengambil daftar job terbaru.
+List job terbaru.
 
-| Query | Default | Batas |
-| --- | --- | --- |
-| `limit` | `50` | `1` sampai `500` |
+**Query params:**
 
-Respons `total` menunjukkan jumlah job yang dikembalikan setelah penerapan `limit`.
+| Param | Type | Default | Range |
+|---|---|---|---|
+| `limit` | int | `50` | `1`–`500` |
+
+**Response `200`:**
 
 ```json
 {
@@ -516,109 +413,186 @@ Respons `total` menunjukkan jumlah job yang dikembalikan setelah penerapan `limi
   "jobs": [
     {
       "id": "8f03a5d1b8b94042a962b1e6c094d12f",
-      "type": "create",
-      "status": "running",
-      "params": {
-        "account_count": 1
-      },
+      "type": "oauth",
+      "status": "success",
+      "params": { "filter": "", "proxy": "http://***@1.2.3.4:8080" },
       "created_at": "2026-01-01T12:00:00Z",
       "started_at": "2026-01-01T12:00:01Z",
-      "finished_at": null,
-      "progress": {
-        "lines_total": 3,
-        "last_line": "Memulai proses"
+      "finished_at": "2026-01-01T12:05:00Z",
+      "progress": { "lines_total": 42, "last_line": "Selesai" },
+      "result": {
+        "new_count": 1,
+        "total_tokens": 12,
+        "router_entries": [
+          {
+            "email": "user@example.com",
+            "accessToken": "eyJhbGciOi...",
+            "refreshToken": "v1.MjQ3...",
+            "idToken": "eyJhbGciOi..."
+          }
+        ],
+        "accounts": [
+          {
+            "email": "user@example.com",
+            "expires": "2026-06-01T12:00:00Z",
+            "is_expired": false,
+            "plan_type": "plus",
+            "country": "US",
+            "has_access_token": true,
+            "has_refresh_token": true,
+            "has_id_token": true,
+            "user": { "id": "u-123", "name": "User", "email": "user@example.com", "idp": "auth0" },
+            "account": { "id": "acc-123", "plan_type": "plus", "structure": "personal" },
+            "saved_at": "2026-01-01T12:05:00Z"
+          }
+        ]
       },
-      "result": null,
       "error": null
     }
   ]
 }
 ```
 
+---
+
 #### `GET /jobs/{job_id}`
 
-Mengambil detail satu job. Mengembalikan HTTP `404` jika ID tidak ditemukan.
+Detail satu job.
+
+**Path params:** `job_id`.
+
+**Response `200`:** objek job (sama seperti item di list).
+
+Contoh untuk `type: "oauth"`:
 
 ```json
 {
   "id": "8f03a5d1b8b94042a962b1e6c094d12f",
-  "type": "create",
+  "type": "oauth",
   "status": "success",
-  "params": {
-    "account_count": 1
-  },
+  "params": { "filter": "", "proxy": "http://***@1.2.3.4:8080" },
   "created_at": "2026-01-01T12:00:00Z",
   "started_at": "2026-01-01T12:00:01Z",
-  "finished_at": "2026-01-01T12:01:00Z",
-  "progress": {
-    "lines_total": 8,
-    "last_line": "Selesai"
-  },
+  "finished_at": "2026-01-01T12:05:00Z",
+  "progress": { "lines_total": 42, "last_line": "Selesai" },
   "result": {
-    "new_accounts": ["user@example.com"],
-    "new_count": 1,
-    "total_tokens": 1
+    "new_count": 2,
+    "total_tokens": 15,
+    "router_entries": [
+      {
+        "email": "user1@mail.com",
+        "accessToken": "eyJhbGciOi...",
+        "refreshToken": "v1.MjQ3...",
+        "idToken": "eyJhbGciOi..."
+      },
+      {
+        "email": "user2@mail.com",
+        "accessToken": "eyJhbGciOi...",
+        "refreshToken": "v1.MjQ3...",
+        "idToken": "eyJhbGciOi..."
+      }
+    ],
+    "accounts": [
+      {
+        "email": "user1@mail.com",
+        "expires": "2026-06-01T12:00:00Z",
+        "is_expired": false,
+        "plan_type": "plus",
+        "country": "US",
+        "has_access_token": true,
+        "has_refresh_token": true,
+        "has_id_token": true,
+        "user": { "id": "u-1", "name": "User One", "email": "user1@mail.com", "idp": "auth0" },
+        "account": { "id": "acc-1", "plan_type": "plus", "structure": "personal" },
+        "saved_at": "2026-01-01T12:03:00Z"
+      },
+      {
+        "email": "user2@mail.com",
+        "expires": "2026-06-01T12:00:00Z",
+        "is_expired": false,
+        "plan_type": "free",
+        "country": "ID",
+        "has_access_token": true,
+        "has_refresh_token": true,
+        "has_id_token": true,
+        "user": { "id": "u-2", "name": "User Two", "email": "user2@mail.com", "idp": "auth0" },
+        "account": { "id": "acc-2", "plan_type": "free", "structure": "personal" },
+        "saved_at": "2026-01-01T12:04:30Z"
+      }
+    ]
   },
   "error": null
 }
 ```
 
-`started_at`, `finished_at`, `result`, dan `error` dapat bernilai `null`. Job gagal menyimpan pesan kegagalan pada `error`.
+**Error:** `404` kalau `job_id` tidak dikenal.
+
+---
 
 #### `GET /jobs/{job_id}/logs`
 
-Mengambil baris log terbaru dari job. Mengembalikan HTTP `404` jika ID tidak ditemukan.
+Ambil baris log terbaru.
 
-| Query | Default | Batas |
-| --- | --- | --- |
-| `tail` | `200` | `1` sampai `5000` |
+**Query params:**
+
+| Param | Type | Default | Range |
+|---|---|---|---|
+| `tail` | int | `200` | `1`–`5000` |
+
+**Response `200`:**
 
 ```json
 {
   "job_id": "8f03a5d1b8b94042a962b1e6c094d12f",
   "lines": [
-    "Memulai proses",
-    "Selesai"
+    "[10:30:01] [OAUTH] Buka auth URL...",
+    "[10:30:17] [OAUTH] ✅ TOKEN DISIMPAN: user@mail.com"
   ]
 }
 ```
 
+**Error:** `404` kalau `job_id` tidak dikenal. Log maksimal 5000 baris per job.
+
+---
+
 #### `DELETE /jobs/{job_id}`
 
-Meminta pembatalan job yang masih berjalan atau antri. Job yang sudah selesai tidak dapat dibatalkan. ID yang tidak dikenal mengembalikan HTTP `404`.
+Request pembatalan job `queued` / `running`.
 
-Respons ketika pembatalan diminta:
-
-```json
-{
-  "ok": true,
-  "message": "Cancel requested"
-}
-```
-
-Respons ketika status job sudah tidak dapat dibatalkan tetap memakai HTTP `200`, tetapi `ok` bernilai `false`:
+**Response `200` (diterima):**
 
 ```json
-{
-  "ok": false,
-  "message": "Job status: success (cannot cancel)"
-}
+{ "ok": true, "message": "Cancel requested" }
 ```
+
+**Response `200` (tidak bisa):**
+
+```json
+{ "ok": false, "message": "Job status: success (cannot cancel)" }
+```
+
+**Error:** `404` kalau `job_id` tidak dikenal.
+
+---
 
 ### Akun
 
 #### `GET /accounts`
 
-Mengambil daftar ringkasan akun dari penyimpanan token. Token rahasia tidak dikembalikan.
+List ringkasan akun.
 
-| Query | Default | Keterangan |
-| --- | --- | --- |
-| `filter` | kosong | Filter substring pada email, tidak peka huruf besar/kecil. |
-| `include_expired` | `true` | Jika `false`, akun kedaluwarsa dikecualikan. |
+**Query params:**
+
+| Param | Type | Default | Keterangan |
+|---|---|---|---|
+| `filter` | string | `""` | Substring email |
+| `include_expired` | bool | `true` | Kalau `false`, akun expired di-skip |
+
+**Response `200`:**
 
 ```json
 {
-  "total": 1,
+  "total": 2,
   "accounts": [
     {
       "email": "user@example.com",
@@ -635,214 +609,304 @@ Mengambil daftar ringkasan akun dari penyimpanan token. Token rahasia tidak dike
 }
 ```
 
-`expires`, `plan_type`, `country`, dan `saved_at` dapat bernilai `null`.
+---
 
 #### `GET /accounts/{email}`
 
-Mengambil detail satu akun. Access token, refresh token, dan ID token hanya ditampilkan sebagai preview, bukan nilai lengkap. Mengembalikan HTTP `404` jika email tidak ditemukan.
+Detail satu akun (token di-preview).
+
+**Response `200`:**
 
 ```json
 {
   "email": "user@example.com",
   "expires": "2026-06-01T12:00:00Z",
   "is_expired": false,
-  "access_token_preview": "eyJhbGciOi...",
-  "refresh_token_preview": "def50200...",
-  "id_token_preview": "eyJhbGciOi...",
+  "access_token_preview": "eyJhbGciOiJSUzI1NiIs...",
+  "refresh_token_preview": "v1.MjQ3NjU4NzY1...",
+  "id_token_preview": "eyJhbGciOiJSUzI1NiIs...",
   "plan_type": "plus",
   "country": "US",
-  "user": {},
-  "account": {},
+  "user": { "name": "User", "email": "user@example.com" },
+  "account": { "plan_type": "plus", "structure": "personal" },
   "saved_at": "2026-01-01T12:00:00Z"
 }
 ```
 
-Preview token memuat sebagian awal nilai token, jadi tetap perlakukan respons detail akun sebagai data sensitif.
+**Error:** `404`.
+
+---
 
 #### `DELETE /accounts/{email}`
 
-Menghapus akun dari penyimpanan token.
+Hapus akun dari `tokens.json` + re-export `9router.json`.
+
+**Response `200` (dihapus):**
 
 ```json
-{
-  "ok": true,
-  "message": "Deleted user@example.com"
-}
+{ "ok": true, "message": "Deleted user@example.com" }
 ```
 
-Jika akun tidak ditemukan, HTTP tetap `200` dan responsnya seperti berikut:
+**Response `200` (tidak ada):**
 
 ```json
-{
-  "ok": false,
-  "message": "Not found: user@example.com"
-}
+{ "ok": false, "message": "Not found: user@example.com" }
 ```
+
+---
 
 #### `POST /accounts/{email}/refresh`
 
-Memulai job refresh untuk satu akun dengan email sebagai filter. Mengembalikan HTTP `404` jika akun tidak ditemukan. Respons sukses sama dengan respons submit job:
+Submit job refresh untuk satu akun.
+
+**Response `200`:**
 
 ```json
 {
   "job_id": "8f03a5d1b8b94042a962b1e6c094d12f",
   "type": "refresh",
   "status": "queued",
-  "created_at": "2026-01-01T12:00:00Z"
+  "created_at": "2026-01-01T12:00:00Z",
+  "proxy_info": null
 }
 ```
 
+**Error:** `404`.
+
+---
+
 #### `POST /accounts/{email}/check-offer`
 
-Memeriksa offer satu akun secara langsung, tanpa membuat job. Membutuhkan access token. HTTP `404` jika akun tidak ditemukan, HTTP `400` jika akun tidak memiliki access token.
+Cek offer 1 akun **sync**.
 
-Contoh respons sukses:
+**Query params:**
+
+| Param | Type | Required | Default |
+|---|---|---|---|
+| `proxy` | string | ❌ | `null` |
+
+**Response `200`:**
 
 ```json
 {
   "email": "user@example.com",
   "ok": true,
-  "account": {
-    "email": "user@example.com",
-    "name": "User",
-    "account_id": "account-id",
-    "plan_type": "plus",
-    "country": "US"
-  },
-  "plus": {
-    "state": "eligible",
-    "campaign": "assigned",
-    "reason": "Eligible! Konfirmasi harga di checkout."
-  },
-  "business": {
-    "state": "not_listed",
-    "campaign": "not_listed",
-    "reason": "Campaign tidak terdaftar."
-  }
+  "account": { "email": "user@example.com", "name": "User", "account_id": "acc-123", "plan_type": "plus", "country": "US" },
+  "plus": { "state": "eligible", "campaign": "assigned", "reason": "Eligible!" },
+  "business": { "state": "not_listed", "campaign": "not_listed", "reason": "Campaign tidak terdaftar." }
 }
 ```
 
-Nilai `state` offer dapat berupa `eligible`, `redeemed`, `not_eligible`, `not_listed`, atau `unknown`. Jika pemeriksaan gagal, respons dapat berisi `ok: false` dan `reason`.
+**Error:** `400` (tanpa access_token / proxy invalid), `404`, `500`.
+
+---
 
 ### Proxy
 
-Proxy ditulis ke file proxy yang digunakan helper, default `proxies.txt`. Gunakan string proxy dengan format yang didukung aplikasi, misalnya `ip:port`, `ip:port:user:pass`, `scheme://ip:port`, atau URL proxy dengan autentikasi. Nilai disimpan sesuai string request dan tidak dinormalisasi.
+#### `POST /proxy/validate`
+
+Test proxy standalone (tidak simpan ke file).
+
+**Request body:**
+
+```json
+{ "proxy": "1.2.3.4:8080:user:pass" }
+```
+
+**Response `200` (valid):**
+
+```json
+{
+  "ok": true,
+  "proxy_masked": "http://***@1.2.3.4:8080",
+  "latency_ms": 342,
+  "exit_ip": "103.28.14.55",
+  "reason": "ok",
+  "error": null,
+  "max_latency_ms": 500
+}
+```
+
+**Response `200` (latency tinggi):**
+
+```json
+{
+  "ok": false,
+  "proxy_masked": "http://***@1.2.3.4:8080",
+  "latency_ms": 1240,
+  "exit_ip": "103.28.14.55",
+  "reason": "latency_too_high",
+  "error": "latency 1240ms > 500ms",
+  "max_latency_ms": 500
+}
+```
+
+---
 
 #### `POST /proxies`
 
-Menambahkan proxy. Field `proxy` wajib berupa string tidak kosong.
+Tambah proxy ke `proxies.txt`.
 
-Request:
-
-```json
-{
-  "proxy": "http://proxy-user:proxy-password@127.0.0.1:8080"
-}
-```
-
-Contoh curl:
-
-```bash
-curl -X POST http://localhost:8000/api/v1/proxies \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: $API_KEY" \
-  -d '{"proxy":"http://proxy-user:proxy-password@127.0.0.1:8080"}'
-```
-
-Respons ketika berhasil ditambahkan:
+**Request body:**
 
 ```json
-{
-  "ok": true,
-  "message": "Proxy added"
-}
+{ "proxy": "http://user:pass@1.2.3.4:8080" }
 ```
 
-Jika string yang sama sudah ada sebagai satu baris, tidak ditambahkan lagi:
+**Response `200` (ditambahkan):**
 
 ```json
-{
-  "ok": false,
-  "message": "Proxy already exists"
-}
+{ "ok": true, "message": "Proxy added" }
 ```
+
+**Response `200` (sudah ada):**
+
+```json
+{ "ok": false, "message": "Proxy already exists" }
+```
+
+---
 
 #### `DELETE /proxies`
 
-Menghapus baris proxy yang sama persis dengan nilai `proxy` di body JSON. Tidak melakukan pencocokan substring atau normalisasi.
+Hapus proxy dari file (exact string match).
+
+**Request body:**
 
 ```json
-{
-  "proxy": "http://proxy-user:proxy-password@127.0.0.1:8080"
-}
+{ "proxy": "http://user:pass@1.2.3.4:8080" }
 ```
 
-```bash
-curl -X DELETE http://localhost:8000/api/v1/proxies \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: $API_KEY" \
-  -d '{"proxy":"http://proxy-user:proxy-password@127.0.0.1:8080"}'
-```
-
-Jika ditemukan dan dihapus:
+**Response `200`:**
 
 ```json
-{
-  "ok": true,
-  "message": "Proxy deleted"
-}
+{ "ok": true, "message": "Proxy deleted" }
 ```
 
-Jika tidak ditemukan atau file belum ada, HTTP tetap `200` dan `ok` bernilai `false`:
+atau
 
 ```json
-{
-  "ok": false,
-  "message": "Proxy not found"
-}
+{ "ok": false, "message": "Proxy not found" }
 ```
 
-> Proxy dapat berisi username/password. Lindungi `proxies.txt`, jangan menaruh kredensial proxy di log atau dokumentasi publik, dan batasi akses API melalui `API_KEY` pada jaringan yang tidak tepercaya.
+---
 
 ### Export
 
 #### `POST /export`
 
-Menyinkronkan token yang tersimpan ke file export router. Tidak memerlukan body.
+Sync `tokens.json` → `9router.json`.
 
-```bash
-curl -X POST http://localhost:8000/api/v1/export \
-  -H "X-API-Key: $API_KEY"
-```
-
-Contoh respons:
+**Response `200`:**
 
 ```json
-{
-  "tokens_total": 12,
-  "router_count": 12,
-  "router_path": "9router.json"
-}
+{ "tokens_total": 12, "router_count": 12, "router_path": "9router.json" }
 ```
 
-## Status dan tipe job
+---
 
-Tipe job yang didukung: `create`, `oauth`, `oauth-direct`, `refresh`, `check-offers`.
+## Contoh Client
 
-Status job: `queued`, `running`, `success`, `failed`, `cancelled`.
+### Python — ambil 2 bagian dari job oauth
 
-- `queued`: menunggu worker.
-- `running`: sedang dijalankan.
-- `success`: selesai tanpa error.
-- `failed`: berakhir dengan error; lihat field `error` dan endpoint logs.
-- `cancelled`: dibatalkan atau dihentikan.
+```python
+import os
+import time
+import requests
 
-## Penyimpanan dan catatan operasional
+BASE = "http://localhost:8000/api/v1"
+H = {"X-API-Key": os.getenv("API_KEY", "")}
 
-- Endpoint API memakai autentikasi bersama yang dikonfigurasi pada router.
-- Data job hanya berada di memori dan akan hilang saat proses restart.
-- Akun/token dikelola melalui penyimpanan token aplikasi. Endpoint akun tidak menyajikan nilai token penuh, tetapi endpoint detail menampilkan preview token.
-- Perubahan proxy memodifikasi file proxy lokal pada server. Jalankan API dengan direktori kerja dan izin file yang sesuai.
-- Batasi `API_MAX_CONCURRENT_JOBS` sesuai sumber daya karena beberapa job dapat menjalankan browser.
-- CORS saat ini mengizinkan semua origin, method, dan header. Untuk deployment yang menghadapi internet, tinjau pembatasan CORS dan lindungi API melalui jaringan/autentikasi yang sesuai.
-- Jangan pernah mengekspos token, password, API key, atau kredensial proxy melalui respons, log, issue publik, maupun repository.
+# 1. Submit job oauth
+r = requests.post(
+    f"{BASE}/jobs/oauth",
+    headers=H,
+    json={"filter": "", "proxy": "1.2.3.4:8080:user:pass"},
+    timeout=30,
+)
+r.raise_for_status()
+job = r.json()
+job_id = job["job_id"]
+
+# 2. Poll sampai selesai
+while True:
+    r = requests.get(f"{BASE}/jobs/{job_id}", headers=H, timeout=10)
+    info = r.json()
+    if info["status"] in ("success", "failed", "cancelled"):
+        break
+    time.sleep(3)
+
+# 3. Ambil 2 bagian dari result
+if info["status"] == "success":
+    result = info["result"]
+
+    # Bagian 1: untuk di-add ke 9router
+    print("=== router_entries ===")
+    for entry in result["router_entries"]:
+        print(f"  {entry['email']}")
+        print(f"    accessToken : {entry['accessToken'][:30]}...")
+        print(f"    refreshToken: {entry['refreshToken'][:30]}...")
+        print(f"    idToken     : {entry['idToken'][:30]}...")
+        # Atau POST ke API 9router:
+        # requests.post(f"{NINE_ROUTER_API}/accounts", json=entry, headers={...})
+
+    # Bagian 2: detail akun
+    print("\n=== accounts ===")
+    for acc in result["accounts"]:
+        print(f"  {acc['email']}")
+        print(f"    plan      : {acc['plan_type']}")
+        print(f"    country   : {acc['country']}")
+        print(f"    expires   : {acc['expires']}")
+        print(f"    is_expired: {acc['is_expired']}")
+```
+
+### Python — submit job & auto-forward ke 9router
+
+```python
+import os
+import time
+import requests
+
+API = "http://localhost:8000/api/v1"
+NINE_ROUTER_API = "https://9router.example.com/api/accounts"  # ganti
+H_API = {"X-API-Key": os.getenv("API_KEY", "")}
+H_9R = {"Authorization": f"Bearer {os.getenv('NINE_ROUTER_KEY', '')}"}
+
+# Submit
+r = requests.post(f"{API}/jobs/oauth", headers=H_API, json={"filter": ""}, timeout=30)
+job_id = r.json()["job_id"]
+
+# Poll
+while True:
+    info = requests.get(f"{API}/jobs/{job_id}", headers=H_API).json()
+    if info["status"] in ("success", "failed", "cancelled"):
+        break
+    time.sleep(3)
+
+# Forward ke 9router
+if info["status"] == "success":
+    for entry in info["result"]["router_entries"]:
+        r = requests.post(NINE_ROUTER_API, headers=H_9R, json=entry, timeout=30)
+        print(entry["email"], "→", r.status_code)
+```
+
+---
+
+## Catatan Operasional
+
+| Topik | Detail |
+|---|---|
+| **Job storage** | In-memory. Hilang saat restart. |
+| **Concurrent jobs** | Default 1. Naikkan sesuai RAM (~4GB/job). |
+| **Token di result** | `router_entries` berisi **token lengkap** — jangan log response `/jobs/{id}` sembarangan. |
+| **Akun existing** | Result hanya berisi akun **baru** dalam job tersebut. Akun lama tidak muncul. |
+| **Akun gagal** | Tidak muncul di `router_entries` maupun `accounts`. Cek logs untuk detail error. |
+| **Proxy di params** | Field `params.proxy` di-mask (`***@`), token tidak pernah masuk params. |
+| **CORS** | Default `*`. Batasi di production. |
+| **Error handling** | Selalu cek `ok` di response delete/cancel. |
+
+---
+
+## Versi
+
+**1.1.0** — update result structure untuk job `create`/`oauth`/`oauth-direct`: split jadi `router_entries` (format 9router) + `accounts` (detail akun).

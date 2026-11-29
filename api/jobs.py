@@ -1,8 +1,16 @@
 """
-api/jobs.py — In-memory background job manager.
+api/jobs.py — Background job manager dengan proxy override per-job.
 
-Max concurrent jobs configurable via API_MAX_CONCURRENT_JOBS (default 1).
-Karena tiap job launch browser, jangan naikkan >2-3 kecuali RAM besar.
+Result format per job type:
+  - create / oauth / oauth-direct:
+      {
+        "new_count": int,
+        "total_tokens": int,
+        "router_entries": [ { email, accessToken, refreshToken, idToken } ],
+        "accounts": [ { email, expires, is_expired, plan_type, ... } ]
+      }
+  - refresh: { refreshed, failed, skipped }
+  - check-offers: [ { email, ok, account, plus, business } ]
 """
 import asyncio
 import io
@@ -12,16 +20,14 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from config import config
-from logger import update_email_status
-from token_store import load_tokens
+from proxy_helper import mask_proxy, set_proxy_override
+from token_store import is_expired, load_tokens
 
 
 # ============================================================
 # STDOUT CAPTURE
 # ============================================================
 class JobLogCapture(io.TextIOBase):
-    """Capture print() ke list logs per job, sekaligus tetap ke stdout asli."""
-
     def __init__(self, job: "Job", original, max_lines: int = 5000):
         self.job = job
         self.original = original
@@ -53,7 +59,6 @@ class JobLogCapture(io.TextIOBase):
         if not line:
             return
         self.job.logs.append(line)
-        # Trim kalau kebanyakan
         if len(self.job.logs) > self.max_lines:
             self.job.logs = self.job.logs[-self.max_lines:]
 
@@ -80,11 +85,14 @@ class Job:
         self._cancel_requested = False
 
     def to_dict(self) -> dict:
+        safe_params = dict(self.params)
+        if "proxy" in safe_params:
+            safe_params["proxy"] = mask_proxy(safe_params["proxy"])
         return {
             "id": self.id,
             "type": self.type,
             "status": self.status,
-            "params": self.params,
+            "params": safe_params,
             "created_at": self.created_at,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -98,6 +106,70 @@ class Job:
 
 
 # ============================================================
+# HELPERS — build result
+# ============================================================
+def _build_account_result(added_emails: list[str], after_map: dict, total_tokens: int) -> dict:
+    """
+    Build result untuk job create / oauth / oauth-direct.
+
+    Return:
+        {
+          "new_count": int,
+          "total_tokens": int,
+          "router_entries": [ {email, accessToken, refreshToken, idToken} ],
+          "accounts": [ {email, expires, is_expired, plan_type, ...} ]
+        }
+    """
+    router_entries = []
+    account_details = []
+
+    for email_lower in added_emails:
+        t = after_map.get(email_lower) or {}
+        email = t.get("email", email_lower)
+
+        # ==== Format siap add ke 9router ====
+        router_entries.append({
+            "email": email,
+            "accessToken": t.get("access_token") or "",
+            "refreshToken": t.get("refresh_token") or "",
+            "idToken": t.get("id_token") or "",
+        })
+
+        # ==== Detail akun ====
+        user = t.get("user") or {}
+        account = t.get("account") or {}
+        account_details.append({
+            "email": email,
+            "expires": t.get("expires"),
+            "is_expired": is_expired(t.get("expires")),
+            "plan_type": account.get("plan_type"),
+            "country": t.get("country"),
+            "has_access_token": bool(t.get("access_token")),
+            "has_refresh_token": bool(t.get("refresh_token")),
+            "has_id_token": bool(t.get("id_token")),
+            "user": {
+                "id": user.get("id"),
+                "name": user.get("name"),
+                "email": user.get("email"),
+                "idp": user.get("idp"),
+            },
+            "account": {
+                "id": account.get("id"),
+                "plan_type": account.get("plan_type"),
+                "structure": account.get("structure"),
+            },
+            "saved_at": t.get("saved_at"),
+        })
+
+    return {
+        "new_count": len(added_emails),
+        "total_tokens": total_tokens,
+        "router_entries": router_entries,
+        "accounts": account_details,
+    }
+
+
+# ============================================================
 # JOB MANAGER
 # ============================================================
 class JobManager:
@@ -108,7 +180,6 @@ class JobManager:
         self._max_concurrent = max_concurrent
         self._started = False
 
-    # ---------- lifecycle ----------
     async def start(self):
         if self._started:
             return
@@ -131,7 +202,6 @@ class JobManager:
         self._workers.clear()
         self._started = False
 
-    # ---------- public ----------
     def submit(self, type_: str, params: dict) -> Job:
         job = Job(type_, params)
         self._jobs[job.id] = job
@@ -142,8 +212,7 @@ class JobManager:
         return self._jobs.get(job_id)
 
     def list(self) -> list[Job]:
-        jobs = sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
-        return jobs
+        return sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
 
     def cancel(self, job_id: str) -> bool:
         job = self._jobs.get(job_id)
@@ -155,7 +224,6 @@ class JobManager:
         if job._task and not job._task.done():
             job._task.cancel()
         elif job.status == "queued":
-            # Belum mulai — langsung tandai cancelled
             job.status = "cancelled"
             job.finished_at = datetime.now(timezone.utc)
         return True
@@ -165,7 +233,6 @@ class JobManager:
         queued = sum(1 for j in self._jobs.values() if j.status == "queued")
         return {"active": active, "queued": queued}
 
-    # ---------- internals ----------
     async def _worker_loop(self, worker_id: int):
         while True:
             job = await self._queue.get()
@@ -189,11 +256,19 @@ class JobManager:
         job.status = "running"
         job.started_at = datetime.now(timezone.utc)
 
+        # ==== SET PROXY OVERRIDE ====
+        proxy = job.params.get("proxy")
+        set_proxy_override(proxy)
+
         old_stdout = sys.stdout
         sys.stdout = JobLogCapture(job, original=old_stdout)
 
         try:
-            # Snapshot token sebelum
+            if proxy:
+                print(f"[JOB] Menggunakan proxy user: {mask_proxy(proxy)}")
+            else:
+                print(f"[JOB] Tidak ada proxy dari user (pakai proxies.txt / direct)")
+
             before_emails = {t.get("email", "").lower() for t in load_tokens()}
 
             if job.type == "create":
@@ -203,52 +278,36 @@ class JobManager:
 
             elif job.type == "oauth":
                 from chatgpt_auto import run_oauth_mode
-                await run_oauth_mode(
-                    job.params.get("filter", ""),
-                    skip_phone=False,
-                )
+                await run_oauth_mode(job.params.get("filter", ""), skip_phone=False)
 
             elif job.type == "oauth-direct":
                 from chatgpt_auto import run_oauth_mode
-                await run_oauth_mode(
-                    job.params.get("filter", ""),
-                    skip_phone=True,
-                )
+                await run_oauth_mode(job.params.get("filter", ""), skip_phone=True)
 
             elif job.type == "refresh":
                 from token_refresher import refresh_all_tokens
-                result = await refresh_all_tokens(job.params.get("filter", ""))
-                job.result = result
+                job.result = await refresh_all_tokens(job.params.get("filter", ""))
 
             elif job.type == "check-offers":
                 from protocol_checker import check_offer_batch
                 result = await asyncio.to_thread(
                     check_offer_batch,
                     job.params.get("filter", ""),
-                    None,
+                    proxy,
                     False,
                     job.params.get("include_expired", False),
                 )
-                # Bersihkan field internal biar JSON-serializable
-                safe = []
-                for r in result:
-                    r = dict(r)
-                    safe.append(r)
-                job.result = safe
+                job.result = [dict(r) for r in result]
 
             else:
                 raise ValueError(f"Unknown job type: {job.type}")
 
-            # Snapshot token sesudah (untuk create/oauth/oauth-direct)
+            # ==== Build result untuk create / oauth / oauth-direct ====
             if job.type in ("create", "oauth", "oauth-direct"):
                 after = load_tokens()
-                after_emails = {t.get("email", "").lower() for t in after}
-                added = sorted(after_emails - before_emails)
-                job.result = {
-                    "new_accounts": added,
-                    "new_count": len(added),
-                    "total_tokens": len(after),
-                }
+                after_map = {t.get("email", "").lower(): t for t in after}
+                added = sorted(set(after_map.keys()) - before_emails)
+                job.result = _build_account_result(added, after_map, len(after))
 
             if not job._cancel_requested:
                 job.status = "success"
@@ -262,6 +321,8 @@ class JobManager:
             job.error = f"{type(e).__name__}: {e}"
             raise
         finally:
+            set_proxy_override(None)
+
             try:
                 sys.stdout.flush()
             except Exception:
@@ -270,5 +331,4 @@ class JobManager:
             job.finished_at = datetime.now(timezone.utc)
 
 
-# Singleton — pakai config
 job_manager = JobManager(max_concurrent=max(1, config.API_MAX_CONCURRENT_JOBS))
